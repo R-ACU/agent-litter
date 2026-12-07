@@ -1,0 +1,22 @@
+{
+  "name": "agent-litter",
+  "version": "0.1.0",
+  "description": "Finds what AI coding agents and vibe coding leave on your disk, explains it in plain words and cleans it safely.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/R-ACU/agent-litter.git"
+  },
+  "homepage": "https://github.com/R-ACU/agent-litter",
+  "bin": {
+    "agent-litter": "bin/agent-litter.js"
+  },
+  "files": [
+    "bin",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": ["cleanup", "disk", "node_modules", "worktree", "claude-code", "codex", "cursor"]
+}
