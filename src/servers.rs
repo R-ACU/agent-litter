@@ -123,6 +123,18 @@ fn is_runtime(name: &str) -> bool {
     RUNTIMES.contains(&name) || (name.starts_with("python3.") && name.len() <= 10)
 }
 
+/// The process name alone is not enough: on Linux, Node renames its main
+/// thread, so `/proc/<pid>/comm` says "MainThread" instead of "node". The
+/// executable and the first command-line word are checked too.
+fn runs_a_runtime(p: &ProcInfo) -> bool {
+    let base = |path: &Path| {
+        path.file_stem().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default()
+    };
+    is_runtime(&p.name)
+        || p.exe.as_deref().is_some_and(|e| is_runtime(&base(e)))
+        || p.cmd.first().is_some_and(|c| is_runtime(&base(Path::new(c))))
+}
+
 /// How a listening process is judged.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Judgement {
@@ -137,7 +149,7 @@ pub struct Judgement {
 /// Decides whether a listening process is a preview server and whether it
 /// may be stopped. `None` means "not a preview server at all, don't list it".
 pub fn judge(p: &ProcInfo, snap: &ProcSnapshot, home: &Path) -> Option<Judgement> {
-    if p.pid == snap.self_pid || !is_runtime(&p.name) {
+    if p.pid == snap.self_pid || !runs_a_runtime(p) {
         return None;
     }
     let project = project_for(p, home);
@@ -357,6 +369,13 @@ mod tests {
             cwd: cwd.map(Path::to_path_buf),
             ..ProcInfo::default()
         }
+    }
+
+    #[test]
+    fn node_renamed_main_thread_still_counts() {
+        assert!(runs_a_runtime(&proc("mainthread", &["/usr/bin/node", "server.js"], None)));
+        assert!(runs_a_runtime(&proc("mainthread", &["node", "server.js"], None)));
+        assert!(!runs_a_runtime(&proc("mainthread", &["/usr/bin/postgres"], None)));
     }
 
     #[test]
