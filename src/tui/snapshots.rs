@@ -695,3 +695,136 @@ fn freed_app_plain() -> App {
     a.plain = true;
     a
 }
+
+/// Frames for the ~15 s demo video, 30 per second, all from the real screen
+/// code on the made-up demo machine. Run by hand:
+/// `cargo test --lib demo_video_frames -- --ignored`, then `node scripts/demo-video.mjs`.
+#[test]
+#[ignore]
+fn demo_video_frames() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join("demo-frames");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let mut n = 0usize;
+    let mut emit = |b: &Buffer| {
+        let mut rows = Vec::new();
+        for y in 0..b.area.height {
+            let mut row = Vec::new();
+            for x in 0..b.area.width {
+                let c = &b[(x, y)];
+                row.push(serde_json::json!([c.symbol(), hex(c.fg), hex(c.bg), c.modifier.contains(Modifier::BOLD)]));
+            }
+            rows.push(row);
+        }
+        let j = serde_json::json!({ "w": b.area.width, "h": b.area.height, "rows": rows });
+        std::fs::write(dir.join(format!("frame-{n:04}.json")), j.to_string()).expect("write");
+        n += 1;
+    };
+    let ease = |p: f64| { let p = p.clamp(0.0, 1.0); if p < 0.5 { 4.0 * p * p * p } else { 1.0 - (-2.0 * p + 2.0).powi(3) / 2.0 } };
+    let (w, h) = (120u16, 36u16);
+    let scan = demo_scan();
+    let items = scan.items.clone();
+    let cat_total = |c: Category| items.iter().filter(|i| i.category == c && i.inside.is_none()).map(|i| i.size_bytes).sum::<u64>();
+    let totals = [cat_total(Category::Copies), cat_total(Category::Packages), cat_total(Category::Builds)];
+    let paths: Vec<String> = items.iter().filter(|i| i.category != Category::Running).map(|i| i.display_path.clone()).collect();
+
+    // 1. Scanning, 3 s: the counter runs and the waffle fills.
+    let mut app = App::preview_scanning(opts());
+    app.plain = false;
+    for f in 0..90u64 {
+        let p = ease(f as f64 / 84.0);
+        let bytes = totals.map(|t| (t as f64 * p) as u64);
+        app.progress.set_preview((3912.0 * p) as u64, bytes, &paths[(f as usize * 7 / 3) % paths.len()]);
+        app.tick = f;
+        emit(&render(&mut app, w, h));
+    }
+
+    // 2. Results, 1 s: the squares sort themselves, everything safe is picked.
+    let mut app = App::with_scan(opts(), scan);
+    app.plain = false;
+    app.opener = |_| {};
+    app.sorted_at = Some(0);
+    let mut t = 0u64;
+    let frames = |app: &mut App, count: u64, t: &mut u64, emit: &mut dyn FnMut(&Buffer)| {
+        for _ in 0..count {
+            app.tick = *t;
+            *t += 1;
+            emit(&render(app, w, h));
+        }
+    };
+    frames(&mut app, 30, &mut t, &mut emit);
+
+    // 3. Packages, about 4 s: focus, open the list, walk down, keep one folder.
+    app.act(Act::Down);
+    frames(&mut app, 15, &mut t, &mut emit);
+    app.act(Act::Open);
+    frames(&mut app, 18, &mut t, &mut emit);
+    for _ in 0..5 {
+        app.act(Act::Down);
+        frames(&mut app, 12, &mut t, &mut emit);
+    }
+    app.act(Act::Toggle);
+    frames(&mut app, 24, &mut t, &mut emit);
+    app.act(Act::Back);
+    frames(&mut app, 6, &mut t, &mut emit);
+
+    // 4. The last look, 1.5 s.
+    app.act(Act::LastLook);
+    frames(&mut app, 45, &mut t, &mut emit);
+
+    // 5. Cleaning, 3 s: the waffle empties square by square.
+    app.check = None;
+    let going = app.going_items();
+    let going_bytes = app.going_bytes();
+    let _ = render(&mut app, w, h);
+    let total_sq = app.going_squares as f64;
+    let progress = Arc::new(CleanProgress::new());
+    app.clean = Some(CleanRun::preview(progress.clone(), going.clone(), going_bytes, 0.0));
+    app.screen = Screen::Cleaning;
+    for f in 0..90u64 {
+        let p = ease(f as f64 / 86.0);
+        let done = ((going.len() as f64) * p) as usize;
+        let finished: Vec<(String, Outcome)> = going.iter().take(done).map(|&k| (items[k].id.clone(), Outcome::Deleted)).collect();
+        let cur = going.get(done.min(going.len() - 1)).map(|&k| items[k].display_path.clone()).unwrap_or_default();
+        progress.set_preview((going_bytes as f64 * p) as u64, &cur, finished);
+        if let Some(c) = &mut app.clean {
+            c.shown = (total_sq * p).floor();
+        }
+        app.tick = t;
+        t += 1;
+        emit(&render(&mut app, w, h));
+    }
+
+    // 6. Done, 2 s hold on the big number.
+    let results: Vec<CleanResult> = going
+        .iter()
+        .map(|&k| CleanResult {
+            id: items[k].id.clone(),
+            category: Some(items[k].category),
+            kind: Some(items[k].kind),
+            path: Some(items[k].path.clone()),
+            display_path: Some(items[k].display_path.clone()),
+            size_bytes: items[k].size_bytes,
+            outcome: Outcome::Deleted,
+            freed_bytes: items[k].size_bytes,
+            message: None,
+        })
+        .collect();
+    app.report = Some(CleanReport {
+        schema: 1,
+        dry_run: false,
+        freed_bytes: going_bytes,
+        planned_bytes: going_bytes,
+        deleted: results.len() as u64,
+        stopped: 0,
+        skipped: 0,
+        failed: 0,
+        results,
+    });
+    if let Some(c) = &mut app.clean {
+        c.shown = total_sq;
+        c.elapsed = Some(std::time::Duration::from_secs(3));
+    }
+    app.screen = Screen::Freed;
+    frames(&mut app, 66, &mut t, &mut emit);
+}
