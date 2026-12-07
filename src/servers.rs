@@ -341,7 +341,12 @@ pub fn stop_process(pid: u32, start: Option<i64>) -> Result<(), String> {
         let t = Instant::now();
         while t.elapsed() < d {
             refresh(sys);
-            if sys.process(spid).is_none() {
+            // A stopped child stays listed as a zombie until its parent
+            // collects it; it no longer runs or holds the port.
+            let gone = sys
+                .process(spid)
+                .is_none_or(|p| matches!(p.status(), sysinfo::ProcessStatus::Zombie | sysinfo::ProcessStatus::Dead));
+            if gone {
                 return true;
             }
             std::thread::sleep(Duration::from_millis(100));
